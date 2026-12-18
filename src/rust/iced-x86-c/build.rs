@@ -28,8 +28,12 @@ fn write_c_header() {
 			packed = false;
 		}
 	}
-	// Next to the Delphi units: src/C (Iced.h, Iced.def for the import libraries of Iced.dll / Iced64.dll)
-	let c_dir = format!("{crate_dir}/../../C");
+	// Iced.h, Iced.def (import libraries of Iced.dll / Iced64.dll): in iced's tree src/C next to the Delphi units (it has
+	// the generated IcedEnums.h), else (the crate on its own) C/ in the crate
+	let c_dir = match format!("{crate_dir}/../../C") {
+		d if std::path::Path::new(&format!("{d}/IcedEnums.h")).exists() => d,
+		_ => format!("{crate_dir}/C"),
+	};
 	std::fs::create_dir_all(&c_dir).unwrap();
 	let mut def = String::from("EXPORTS\r\n");
 	for line in out.lines() {
