@@ -150,6 +150,30 @@ type
   end;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  TIcedBytes = Array of Byte;
+
+  // Assembles x86-64 text like keystone: the syntax of the Intel formatter, Capstone/MASM layout works too.
+  // Needs a DLL built with feature text_asm (else Assemble fails with an error in Errors).
+  TIcedTextAssembler = class
+  private
+    fHandle : Pointer;
+    fErrors : TStringList;
+  public
+    constructor Create; reintroduce;
+    destructor  Destroy; override;
+
+    // Defines a symbol (an absolute address) that Assemble resolves like a label, e.g. the jump back into patched code.
+    // False if Name isn't an identifier or is a register name.
+    function    DefineSymbol( const Name : AnsiString; Value : UInt64 ) : Boolean;
+    // Assembles Text at RIP: lines are separated by line breaks or ';', '//' starts a comment, 'name:' defines a label,
+    // 'db 1, 2, 0x90' emits bytes. On False, Errors has one entry per error: 'line N: message'.
+    function    Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean;
+
+    property    Handle : Pointer     read fHandle;
+    property    Errors : TStringList read fErrors;
+  end;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   TInstructionInfoFactory = class
   private
     fHandle  : Pointer;
@@ -1534,6 +1558,76 @@ begin
     begin
     IcedFreeMemory( fMemory );
     fMemory := nil
+    end;
+end;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+constructor TIcedTextAssembler.Create;
+begin
+  inherited Create;
+  fErrors := TStringList.Create;
+  fHandle := nil;
+  if uIced.Imports.IsInitDLL AND Assigned( TextAssembler_Create ) then
+    fHandle := TextAssembler_Create( 64 );
+end;
+
+destructor TIcedTextAssembler.Destroy;
+begin
+  if ( fHandle <> nil ) then
+    IcedFreeMemory( fHandle );
+  fErrors.Free;
+
+  inherited;
+end;
+
+function TIcedTextAssembler.DefineSymbol( const Name : AnsiString; Value : UInt64 ) : Boolean;
+begin
+  result := False;
+  if ( self = nil ) OR ( fHandle = nil ) then
+    Exit;
+  result := TextAssembler_DefineSymbol( fHandle, PAnsiChar( Name ), Value );
+end;
+
+function TIcedTextAssembler.Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean;
+var
+  S       : {$IFDEF UNICODE}UTF8String{$ELSE}AnsiString{$ENDIF};
+  Size    : NativeUInt;
+  Count   : Integer;
+  i       : Integer;
+  Line    : Cardinal;
+  Message : Array [ 0..255 ] of AnsiChar;
+begin
+  result := False;
+  SetLength( Bytes, 0 );
+  if ( self = nil ) then
+    Exit;
+  fErrors.Clear;
+  if ( fHandle = nil ) then
+    begin
+    fErrors.Add( 'TextAssembler not available (DLL without feature text_asm)' );
+    Exit;
+    end;
+
+  {$IFDEF UNICODE}
+  S := UTF8String( UTF8Encode( Text ) );
+  {$ELSE}
+  S := Text;
+  {$ENDIF}
+  Size := TextAssembler_Assemble( fHandle, PAnsiChar( S ), RIP );
+  if ( Size > 0 ) then
+    begin
+    SetLength( Bytes, Size );
+    result := TextAssembler_GetBuffer( fHandle, @Bytes[ 0 ], Size );
+    Exit;
+    end;
+
+  Count := Integer( TextAssembler_GetErrorCount( fHandle ) );
+  result := ( Count = 0 ); // no instructions
+  for i := 0 to Count-1 do
+    begin
+    Line := 0;
+    if TextAssembler_GetError( fHandle, NativeUInt( i ), Line, @Message[ 0 ], SizeOf( Message ) ) then
+      fErrors.Add( Format( 'line %d: %s', [ Line, String( PAnsiChar( @Message[ 0 ] ) ) ] ) );
     end;
 end;
 

@@ -11,6 +11,7 @@ if [ ! -f "$root_dir/LICENSE.txt" ]; then
 	exit 1
 fi
 crate_dir="$root_dir/src/rust/iced-x86-c"
+textasm_dir="$root_dir/src/rust/iced-x86-textasm"
 c_dir="$root_dir/src/C"
 
 full_check=y
@@ -39,6 +40,13 @@ misc_tests() {
 	echo "==== TEST (layout, handles) ===="
 	cargo test --color always --release
 
+	# The text assembler behind feature text_asm: its tests include a round trip over the 64-bit decoder tests
+	cd "$textasm_dir"
+	echo "==== iced-x86-textasm: FORMAT, CLIPPY, TEST ===="
+	cargo fmt -- --color always --check
+	cargo clippy --color always --release --all-targets
+	cargo test --color always --release
+
 	cd "$curr_dir"
 }
 
@@ -48,7 +56,7 @@ check_features() {
 	curr_dir=$(pwd)
 	cd "$crate_dir"
 
-	for feature in instr_api decoder encoder block_encoder instr_create op_code_info instr_info gas intel masm nasm fast_fmt; do
+	for feature in instr_api decoder encoder block_encoder instr_create op_code_info instr_info gas intel masm nasm fast_fmt text_asm; do
 		echo "==== CLIPPY $feature ===="
 		cargo clippy --color always --no-default-features --features "$feature"
 	done

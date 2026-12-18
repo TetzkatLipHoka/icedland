@@ -124,6 +124,11 @@ typedef struct TNasmFormatter TNasmFormatter;
 
 typedef struct TSpecializedFormatter TSpecializedFormatter;
 
+/**
+ * Text assembler handle with the result of its last `TextAssembler_Assemble()`
+ */
+typedef struct TextAssembler TextAssembler;
+
 #pragma pack(push, 1)
 typedef struct TBlockEncoderResult {
   /**
@@ -2429,6 +2434,52 @@ bool SpecializedFormatter_SetAlwaysShowMemorySize(struct TSpecializedFormatter *
                                                   bool Value);
 
 bool SpecializedFormatter_SetUseHexPrefix(struct TSpecializedFormatter *Formatter, bool Value);
+
+/**
+ * Assembles `Text` (UTF-8 or ANSI) at `RIP`: lines are separated by '\n' or ';', `//` starts a comment, `name:` defines
+ * a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`), 0 if it failed
+ * (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`) or if `Text` has no instructions.
+ */
+size_t TextAssembler_Assemble(struct TextAssembler *TextAssembler,
+                              const char *Text,
+                              uint64_t RIP);
+
+/**
+ * Creates a text assembler. Returns NULL if `Bitness` isn't 64 (the only one supported). Free it with `IcedFreeMemory()`.
+ */
+struct TextAssembler *TextAssembler_Create(uint32_t Bitness);
+
+/**
+ * Defines a symbol (an absolute address) that `TextAssembler_Assemble()` resolves like a label, e.g. the jump back
+ * into patched code. Returns false if `Name` isn't an identifier or is a register name.
+ */
+bool TextAssembler_DefineSymbol(struct TextAssembler *TextAssembler,
+                                const char *Name,
+                                uint64_t Value);
+
+/**
+ * Copies the bytes of the last `TextAssembler_Assemble()` into `Buffer`: at most `Size` of them, a trailing 0 only if it
+ * still fits. The bytes stay in the handle until the next `TextAssembler_Assemble()`.
+ */
+bool TextAssembler_GetBuffer(struct TextAssembler *TextAssembler,
+                             uint8_t *Buffer,
+                             size_t Size);
+
+/**
+ * Gets error `Index` (0-based, sorted by line) of the last `TextAssembler_Assemble()`: `Line` is 1-based (0 if the error
+ * isn't tied to a line, may be NULL), `Message` gets the text zero terminated and truncated to `Size` bytes (may be NULL).
+ * Returns false if `Index` is out of range.
+ */
+bool TextAssembler_GetError(struct TextAssembler *TextAssembler,
+                            size_t Index,
+                            uint32_t *Line,
+                            uint8_t *Message,
+                            size_t Size);
+
+/**
+ * Number of errors of the last `TextAssembler_Assemble()`
+ */
+size_t TextAssembler_GetErrorCount(struct TextAssembler *TextAssembler);
 
 /**
  * Name of a `TupleType` value, "" if it's invalid

@@ -41,6 +41,9 @@ mod Encoder;
 #[cfg(feature = "block_encoder")]
 mod BlockEncoder;
 
+#[cfg(feature = "text_asm")]
+mod TextAssembler;
+
 #[cfg(any(feature = "gas", feature = "intel", feature = "masm", feature = "nasm"))]
 mod OptionsProvider;
 #[cfg(any(feature = "gas", feature = "intel", feature = "masm", feature = "nasm"))]

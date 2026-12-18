@@ -1,0 +1,14 @@
+[package]
+name = "iced-x86-textasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Text assembler for x86-64 on top of iced-x86: parses iced's Intel formatter syntax (tolerant of Capstone/MASM layout) and encodes it"
+repository = "https://github.com/icedland/iced"
+publish = false
+rust-version = "1.85"
+
+[dependencies.iced-x86]
+path = "../iced-x86"
+default-features = false
+features = ["std", "decoder", "encoder", "block_encoder", "op_code_info", "intel", "masm", "nasm"]

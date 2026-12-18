@@ -8,6 +8,7 @@ exclude = [
     "iced-x86-lua",
     "iced-x86-py",
     "iced-x86-c",
+    "iced-x86-textasm",
 ]
 
 members = [

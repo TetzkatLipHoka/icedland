@@ -511,4 +511,10 @@ EXPORTS
   SpecializedFormatter_GetUseHexPrefix
   SpecializedFormatter_SetAlwaysShowMemorySize
   SpecializedFormatter_SetUseHexPrefix
+  TextAssembler_Assemble
+  TextAssembler_Create
+  TextAssembler_DefineSymbol
+  TextAssembler_GetBuffer
+  TextAssembler_GetError
+  TextAssembler_GetErrorCount
   TupleType_AsString

@@ -1445,6 +1445,26 @@ var
   // * Pointer to Result-Data. Musst be free'd using FreeMemory()
   BlockEncoder : function( Bitness : Cardinal; RIP : UInt64; const Instructions : TInstruction; Count : NativeUInt; var Result : TBlockEncoderResult; Options : Cardinal = beoNONE ) : Pointer; cdecl = nil;
 
+  // TextAssembler (DLL feature text_asm, nil if the DLL was built without it): assembles x86-64 text like keystone.
+  // It reads the syntax of the Intel formatter and is tolerant of Capstone/MASM layout (spaces, optional ptr, 0x10/10h, movabs, st(0), ...).
+  //
+  // Creates a text assembler. Returns nil if `Bitness` isn't 64 (the only one supported). Free it with IcedFreeMemory.
+  TextAssembler_Create : function( Bitness : Cardinal ) : Pointer; cdecl = nil;
+  // Defines a symbol (an absolute address) that TextAssembler_Assemble resolves like a label, e.g. the jump back
+  // into patched code. Returns false if `Name` isn't an identifier or is a register name.
+  TextAssembler_DefineSymbol : function( TextAssembler : Pointer; Name : PAnsiChar; Value : UInt64 ) : Boolean; cdecl = nil;
+  // Assembles `Text` (UTF-8 or ANSI) at `RIP`: lines are separated by #10 or ';', '//' starts a comment, 'name:' defines
+  // a label, 'db 1, 2, 0x90' emits bytes. Returns the number of bytes (see TextAssembler_GetBuffer), 0 if it failed
+  // (see TextAssembler_GetErrorCount/TextAssembler_GetError) or if `Text` has no instructions.
+  TextAssembler_Assemble : function( TextAssembler : Pointer; Text : PAnsiChar; RIP : UInt64 ) : NativeUInt; cdecl = nil;
+  // Copies the bytes of the last TextAssembler_Assemble into `Buffer`: at most `Size` of them, a trailing 0 only if it still fits.
+  TextAssembler_GetBuffer : function( TextAssembler : Pointer; Buffer : PByte; Size : NativeUInt ) : Boolean; cdecl = nil;
+  // Number of errors of the last TextAssembler_Assemble
+  TextAssembler_GetErrorCount : function( TextAssembler : Pointer ) : NativeUInt; cdecl = nil;
+  // Gets error `Index` (0-based, sorted by line) of the last TextAssembler_Assemble: `Line` is 1-based (0 if the error isn't
+  // tied to a line), `Message` gets the text zero terminated and truncated to `Size` bytes. False if `Index` is out of range.
+  TextAssembler_GetError : function( TextAssembler : Pointer; Index : NativeUInt; var Line : Cardinal; Message : PAnsiChar; Size : NativeUInt ) : Boolean; cdecl = nil;
+
   // Instruction
   // Gets the FPU status word's `TOP` increment and whether it's a conditional or unconditional push/pop
   // and whether `TOP` is written.
@@ -2373,6 +2393,14 @@ begin
   @Encoder_GetBitness := GetProcAddress( Handle, 'Encoder_GetBitness' );
 
   @BlockEncoder := GetProcAddress( Handle, 'BlockEncoder' );
+
+  // TextAssembler (nil if the DLL was built without feature text_asm)
+  @TextAssembler_Create := GetProcAddress( Handle, 'TextAssembler_Create' );
+  @TextAssembler_DefineSymbol := GetProcAddress( Handle, 'TextAssembler_DefineSymbol' );
+  @TextAssembler_Assemble := GetProcAddress( Handle, 'TextAssembler_Assemble' );
+  @TextAssembler_GetBuffer := GetProcAddress( Handle, 'TextAssembler_GetBuffer' );
+  @TextAssembler_GetErrorCount := GetProcAddress( Handle, 'TextAssembler_GetErrorCount' );
+  @TextAssembler_GetError := GetProcAddress( Handle, 'TextAssembler_GetError' );
 
   // Instruction
   @Instruction_StackPointerIncrement := GetProcAddress( Handle, 'Instruction_StackPointerIncrement' );

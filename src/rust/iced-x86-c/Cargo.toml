@@ -35,7 +35,7 @@ cbindgen = "0.29.4"
 
 [features]
 #default = ["instr_api", "instr_create", "decoder", "encoder", "block_encoder", "op_code_info", "instr_info", "gas", "intel", "masm", "nasm", "fast_fmt", "code_asm", "mvex"]
-default = ["instr_api", "instr_create", "decoder", "encoder", "block_encoder", "op_code_info", "instr_info", "gas", "intel", "masm", "nasm", "fast_fmt", "mvex"]
+default = ["instr_api", "instr_create", "decoder", "encoder", "block_encoder", "op_code_info", "instr_info", "gas", "intel", "masm", "nasm", "fast_fmt", "mvex", "text_asm"]
 base = ["iced-x86-rust/std"]
 formatter = []
 instr_api = ["base"]
@@ -55,12 +55,17 @@ no_evex = ["iced-x86-rust/no_evex"]
 no_xop = ["iced-x86-rust/no_xop"]
 no_d3now = ["iced-x86-rust/no_d3now"]
 mvex = ["iced-x86-rust/mvex"]
+text_asm = ["base", "dep:iced-x86-textasm"] # TextAssembler_*: text -> bytes (x86-64), crate ../iced-x86-textasm
 
 [dependencies.iced-x86-rust]
 package = "iced-x86"
 path = "../iced-x86"
 default-features = false
 features = ["std"] # a DLL always has std
+
+[dependencies.iced-x86-textasm]
+path = "../iced-x86-textasm"
+optional = true
 
 [profile.release]
 codegen-units = 1
