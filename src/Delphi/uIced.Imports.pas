@@ -1453,12 +1453,19 @@ var
   // Defines a symbol (an absolute address) that TextAssembler_Assemble resolves like a label, e.g. the jump back
   // into patched code. Returns false if `Name` isn't an identifier or is a register name.
   TextAssembler_DefineSymbol : function( TextAssembler : Pointer; Name : PAnsiChar; Value : UInt64 ) : Boolean; cdecl = nil;
-  // Assembles `Text` (UTF-8 or ANSI) at `RIP`: lines are separated by #10 or ';', '//' starts a comment, 'name:' defines
-  // a label, 'db 1, 2, 0x90' emits bytes. Returns the number of bytes (see TextAssembler_GetBuffer), 0 if it failed
-  // (see TextAssembler_GetErrorCount/TextAssembler_GetError) or if `Text` has no instructions.
+  // Assembles `Text` (UTF-8 or ANSI) at `RIP`: statements are separated by line breaks or ';', '//' starts a comment,
+  // 'name:' defines a label, 'db 1, 2, 0x90' emits bytes. Returns the number of bytes (see TextAssembler_GetBuffer, per line
+  // TextAssembler_GetLine), 0 if it failed (see TextAssembler_GetErrorCount/TextAssembler_GetError) or if `Text` has no
+  // instructions. Line numbers count line breaks, statements separated by ';' share their line.
   TextAssembler_Assemble : function( TextAssembler : Pointer; Text : PAnsiChar; RIP : UInt64 ) : NativeUInt; cdecl = nil;
   // Copies the bytes of the last TextAssembler_Assemble into `Buffer`: at most `Size` of them, a trailing 0 only if it still fits.
   TextAssembler_GetBuffer : function( TextAssembler : Pointer; Buffer : PByte; Size : NativeUInt ) : Boolean; cdecl = nil;
+  // Number of lines with code of the last TextAssembler_Assemble (lines without code, e.g. labels, are left out)
+  TextAssembler_GetLineCount : function( TextAssembler : Pointer ) : NativeUInt; cdecl = nil;
+  // Gets line `Index` (0-based, in line order) of the last TextAssembler_Assemble: `Line` is the 1-based line number in `Text`,
+  // `Address` the address of its first byte, `Size` its number of bytes (at `Address - RIP` in the buffer). False if `Index`
+  // is out of range.
+  TextAssembler_GetLine : function( TextAssembler : Pointer; Index : NativeUInt; var Line : Cardinal; var Address : UInt64; var Size : Cardinal ) : Boolean; cdecl = nil;
   // Number of errors of the last TextAssembler_Assemble
   TextAssembler_GetErrorCount : function( TextAssembler : Pointer ) : NativeUInt; cdecl = nil;
   // Gets error `Index` (0-based, sorted by line) of the last TextAssembler_Assemble: `Line` is 1-based (0 if the error isn't
@@ -2399,6 +2406,8 @@ begin
   @TextAssembler_DefineSymbol := GetProcAddress( Handle, 'TextAssembler_DefineSymbol' );
   @TextAssembler_Assemble := GetProcAddress( Handle, 'TextAssembler_Assemble' );
   @TextAssembler_GetBuffer := GetProcAddress( Handle, 'TextAssembler_GetBuffer' );
+  @TextAssembler_GetLineCount := GetProcAddress( Handle, 'TextAssembler_GetLineCount' );
+  @TextAssembler_GetLine := GetProcAddress( Handle, 'TextAssembler_GetLine' );
   @TextAssembler_GetErrorCount := GetProcAddress( Handle, 'TextAssembler_GetErrorCount' );
   @TextAssembler_GetError := GetProcAddress( Handle, 'TextAssembler_GetError' );
 

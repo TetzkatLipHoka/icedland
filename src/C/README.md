@@ -86,7 +86,8 @@ IcedFreeMemory((uint8_t *)decoder);
 
 The DLL assembles x86-64 text, like keystone. It reads the syntax of iced's Intel formatter and is tolerant of the usual
 layout differences (Capstone/MASM: spaces, optional `ptr`, `0x10` or `10h`, `movabs`, `st(0)`, `{rn-sae}` as an operand, ...).
-A block can have several lines (`\n` or `;`), `//` comments, labels (`name:`) and `db`. Branches and `[label]` may use labels
+A block can have several statements (line breaks or `;`), `//` comments, labels (`name:`) and `db`. Line numbers count line
+breaks, statements separated by `;` share their line. Branches and `[label]` may use labels
 and symbols that the host defines, eg. the address to jump back to. Errors come per line. Only 64-bit code is supported.
 The feature is on by default, the code is in the crate `src/rust/iced-x86-textasm`.
 
@@ -96,6 +97,8 @@ The feature is on by default, the code is in the crate `src/rust/iced-x86-textas
 | `TextAssembler_DefineSymbol(Asm, Name, Value)` | defines a symbol (an absolute address) that `TextAssembler_Assemble()` resolves like a label |
 | `TextAssembler_Assemble(Asm, Text, RIP)` | assembles `Text` at `RIP`, returns the number of bytes, 0 if it failed |
 | `TextAssembler_GetBuffer(Asm, Buffer, Size)` | copies the bytes of the last `TextAssembler_Assemble()`, at most `Size` |
+| `TextAssembler_GetLineCount(Asm)` | number of lines with code of the last `TextAssembler_Assemble()` |
+| `TextAssembler_GetLine(Asm, Index, &Line, &Address, &Size)` | line `Index`: its 1-based line number, the address of its first byte and its size (the bytes are at `Address - RIP` in the buffer) |
 | `TextAssembler_GetErrorCount(Asm)` | number of errors of the last `TextAssembler_Assemble()` |
 | `TextAssembler_GetError(Asm, Index, &Line, Message, Size)` | error `Index` (sorted by line): its 1-based line and the message (zero terminated, truncated) |
 

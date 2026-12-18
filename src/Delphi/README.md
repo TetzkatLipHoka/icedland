@@ -1401,15 +1401,21 @@ begin
 
 `TIcedTextAssembler` assembles x86-64 text, like keystone. It reads the syntax of iced's Intel formatter and is tolerant of the
 usual layout differences (Capstone/MASM: spaces, optional `ptr`, `0x10` or `10h`, `movabs`, `st(0)`, `{rn-sae}` as an operand, ...).
-A block can have several lines (line breaks or `;`), `//` comments, labels (`name:`) and `db`. Branches and `[label]` may use
+A block can have several statements (line breaks or `;`), `//` comments, labels (`name:`) and `db`. Branches and `[label]` may use
 labels and symbols defined with `DefineSymbol`, eg. the address to jump back to. Errors come per line. Only 64-bit code is supported.
 It needs a DLL built with feature `text_asm` (on by default), else `Assemble` returns `False` with a note in `Errors`.
 
-- `DefineSymbol( Name, Value )`: defines a symbol (an absolute address) that `Assemble` resolves like a label
-- `Assemble( Text, RIP, Bytes )`: assembles `Text` at `RIP` into `Bytes` (`TIcedBytes`). On `False`, `Errors` (`TStringList`) has one entry per error: `line N: message`
+- `Create( Bitness )`: only `bt64` assembles
+- `DefineSymbol( Name, Value )`: defines a symbol (an absolute address) that `Assemble` resolves like a label, it stays defined for every following `Assemble`
+- `Assemble( Text, RIP )` or `Assemble( Text, RIP, Bytes )`: assembles `Text` at `RIP`. The result is in `Bytes`/`Size` and per line in `Lines[ i ]` (`Line`, `Address`, `Size`; lines without code are left out). On `False`, `Errors` (`TStringList`) has one entry per error: `line N: message`
+- `Assemble( Code, RIP, StrL_Hex )`: like `TIced.Decode` the other way around, `StrL_Hex` gets one line per line of `Code` (`TStrings`): its bytes as hex, `''` if it has no code, on `False` the error messages of the faulty lines
+- `LineHex( LineNo )`: the bytes of a line (1-based) as hex
+
+Line numbers count line breaks, statements separated by `;` share their line.
+`TIced` has one as `TextAssembler`, and `Iced.Assemble( Code, Bytes, CodeOffset )` / `Iced.Assemble( Code, StrL_Hex, CodeOffset )` use it.
 
 The DLL functions behind it (`uIced.Imports`): `TextAssembler_Create`, `TextAssembler_DefineSymbol`, `TextAssembler_Assemble`,
-`TextAssembler_GetBuffer`, `TextAssembler_GetErrorCount`, `TextAssembler_GetError`.
+`TextAssembler_GetBuffer`, `TextAssembler_GetLineCount`, `TextAssembler_GetLine`, `TextAssembler_GetErrorCount`, `TextAssembler_GetError`.
 
 Delphi 7 and 2009 may stop with the internal error C1118 on UInt64 arguments under `{$RANGECHECKS ON}`, the sample shows the guard.
 
@@ -1427,6 +1433,19 @@ begin
     for i := 0 to Assembler.Errors.Count-1 do
       WriteLn( Assembler.Errors[ i ] );
   Assembler.Free;
+end;
+```
+
+Per line, eg. for an editor next to the code:
+
+```pascal
+var
+  Hex : TStringList;
+begin
+  Hex := TStringList.Create;
+  if Iced.Assemble( Memo1.Lines, Hex, Address ) then // Hex[ i ] = bytes of Memo1.Lines[ i ], eg. 'B801000000'
+    ...                                            // else Hex[ i ] = error message of the line, all in Iced.TextAssembler.Errors
+  Hex.Free;
 end;
 ```
 

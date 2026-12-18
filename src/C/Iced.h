@@ -2436,9 +2436,10 @@ bool SpecializedFormatter_SetAlwaysShowMemorySize(struct TSpecializedFormatter *
 bool SpecializedFormatter_SetUseHexPrefix(struct TSpecializedFormatter *Formatter, bool Value);
 
 /**
- * Assembles `Text` (UTF-8 or ANSI) at `RIP`: lines are separated by '\n' or ';', `//` starts a comment, `name:` defines
- * a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`), 0 if it failed
- * (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`) or if `Text` has no instructions.
+ * Assembles `Text` (UTF-8 or ANSI) at `RIP`: statements are separated by line breaks or ';', `//` starts a comment,
+ * `name:` defines a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`,
+ * per line `TextAssembler_GetLine()`), 0 if it failed (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`)
+ * or if `Text` has no instructions. Line numbers count line breaks, statements separated by ';' share their line.
  */
 size_t TextAssembler_Assemble(struct TextAssembler *TextAssembler,
                               const char *Text,
@@ -2480,6 +2481,22 @@ bool TextAssembler_GetError(struct TextAssembler *TextAssembler,
  * Number of errors of the last `TextAssembler_Assemble()`
  */
 size_t TextAssembler_GetErrorCount(struct TextAssembler *TextAssembler);
+
+/**
+ * Gets line `Index` (0-based, in line order) of the last `TextAssembler_Assemble()`: `Line` is the 1-based line number in
+ * `Text`, `Address` the address of its first byte, `Size` its number of bytes (each may be NULL). The bytes are at
+ * `Address - RIP` in the buffer of `TextAssembler_GetBuffer()`. Returns false if `Index` is out of range.
+ */
+bool TextAssembler_GetLine(struct TextAssembler *TextAssembler,
+                           size_t Index,
+                           uint32_t *Line,
+                           uint64_t *Address,
+                           uint32_t *Size);
+
+/**
+ * Number of lines with code of the last `TextAssembler_Assemble()` (lines without code, e.g. labels, are left out)
+ */
+size_t TextAssembler_GetLineCount(struct TextAssembler *TextAssembler);
 
 /**
  * Name of a `TupleType` value, "" if it's invalid

@@ -24,7 +24,7 @@ use std::fmt;
 /// An error of one line
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsmError {
-	/// 1-based line number (`;` also starts a new line), 0 if the error isn't tied to a line
+	/// 1-based line number (statements separated by `;` share their line), 0 if the error isn't tied to a line
 	pub line: u32,
 	pub message: String,
 }
@@ -36,6 +36,17 @@ impl fmt::Display for AsmError {
 }
 
 impl std::error::Error for AsmError {}
+
+/// The bytes of one line, see [`TextAssembler::assemble_lines()`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineInfo {
+	/// 1-based line number (like [`AsmError::line`])
+	pub line: u32,
+	/// Address of the first byte
+	pub address: u64,
+	/// Number of bytes (all statements of the line)
+	pub size: u32,
+}
 
 // Why one candidate failed. The message of the candidate that got furthest (highest rank) is reported.
 struct Fail {
@@ -194,32 +205,42 @@ impl TextAssembler {
 		Ok((bytes, ins))
 	}
 
-	/// Assembles a block at `ip`: lines are separated by `\n` or `;`, `//` starts a comment, `name:` defines
-	/// a label, `db 1, 2, 0x90` emits bytes. Branches and `[label]` may use labels and symbols, the
-	/// [`BlockEncoder`] picks the branch sizes. Returns all errors, one or more per line, sorted by line.
+	/// Assembles a block at `ip`: statements are separated by line breaks or `;`, `//` starts a comment,
+	/// `name:` defines a label, `db 1, 2, 0x90` emits bytes. Branches and `[label]` may use labels and symbols,
+	/// the [`BlockEncoder`] picks the branch sizes. Returns all errors, one or more per line, sorted by line.
 	pub fn assemble(&self, text: &str, ip: u64) -> Result<Vec<u8>, Vec<AsmError>> {
+		self.assemble_lines(text, ip).map(|(bytes, _)| bytes)
+	}
+
+	/// Like [`assemble()`], also returns address and size of the bytes of each line that has code, in line order
+	/// (lines without code, e.g. labels or comments, are left out).
+	///
+	/// [`assemble()`]: TextAssembler::assemble
+	pub fn assemble_lines(&self, text: &str, ip: u64) -> Result<(Vec<u8>, Vec<LineInfo>), Vec<AsmError>> {
 		let mut errors: Vec<AsmError> = Vec::new();
 		let mut error = |line: usize, message: String| errors.push(AsmError { line: line as u32, message });
 
-		// Pass 1: parse, collect the labels
+		// Pass 1: parse, collect the labels. Line numbers count line breaks, `;` statements share their line
 		let mut items: Vec<(usize, Option<String>, Option<Line>)> = Vec::new(); // (line, label, instruction)
-		for (no, raw) in text.split(['\n', ';']).enumerate() {
-			let mut s = raw.split("//").next().unwrap_or("").trim();
-			let mut label = None;
-			if let Some(p) = s.find(':') {
-				let name = s[..p].trim().to_ascii_lowercase();
-				if is_ident(&name) && !self.regs.contains_key(&name) {
-					label = Some(name);
-					s = s[p + 1..].trim();
+		for (no, phys) in text.split('\n').enumerate() {
+			for raw in phys.split("//").next().unwrap_or("").split(';') {
+				let mut s = raw.trim();
+				let mut label = None;
+				if let Some(p) = s.find(':') {
+					let name = s[..p].trim().to_ascii_lowercase();
+					if is_ident(&name) && !self.regs.contains_key(&name) {
+						label = Some(name);
+						s = s[p + 1..].trim();
+					}
 				}
-			}
-			if s.is_empty() {
-				items.push((no + 1, label, None));
-				continue;
-			}
-			match self.parse(s) {
-				Ok(l) => items.push((no + 1, label, Some(l))),
-				Err(f) => error(no + 1, f.msg),
+				if s.is_empty() {
+					items.push((no + 1, label, None));
+					continue;
+				}
+				match self.parse(s) {
+					Ok(l) => items.push((no + 1, label, Some(l))),
+					Err(f) => error(no + 1, f.msg),
+				}
 			}
 		}
 		// A label is the virtual IP of the next instruction, the BlockEncoder relocates it
@@ -240,6 +261,7 @@ impl TextAssembler {
 		}
 		// Pass 2: pick the codes. `est` is the estimated real address (for the range heuristics)
 		let mut instrs = Vec::new();
+		let mut src = Vec::new(); // line of each instruction
 		let mut i = 0u64;
 		let mut est = ip;
 		for (no, _, l) in items {
@@ -290,6 +312,7 @@ impl TextAssembler {
 						ins.set_ip(vip);
 						est += c.len() as u64;
 						instrs.push(ins);
+						src.push(no as u32);
 					}
 				}
 				continue;
@@ -302,6 +325,7 @@ impl TextAssembler {
 					est += encode(&ins, None, at).map_or(0, |b| b.len() as u64);
 					ins.set_ip(vip);
 					instrs.push(ins);
+					src.push(no as u32);
 				}
 				Err(f) => error(no, f.msg),
 			}
@@ -310,10 +334,22 @@ impl TextAssembler {
 			errors.sort_by_key(|e| e.line);
 			return Err(errors);
 		}
-		match BlockEncoder::encode(64, InstructionBlock::new(&instrs, ip), BlockEncoderOptions::NONE) {
-			Ok(r) => Ok(r.code_buffer),
-			Err(e) => Err(vec![AsmError { line: 0, message: format!("BlockEncoder: {e}") }]),
+		let r = BlockEncoder::encode(64, InstructionBlock::new(&instrs, ip), BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)
+			.map_err(|e| vec![AsmError { line: 0, message: format!("BlockEncoder: {e}") }])?;
+		// Offsets are relative to `ip` and ascending, u32::MAX: instruction removed
+		let offsets = &r.new_instruction_offsets;
+		let mut lines: Vec<LineInfo> = Vec::new();
+		for (k, &offset) in offsets.iter().enumerate() {
+			if offset == u32::MAX {
+				continue;
+			}
+			let end = offsets[k + 1..].iter().copied().find(|&o| o != u32::MAX).unwrap_or(r.code_buffer.len() as u32);
+			match lines.last_mut() {
+				Some(l) if l.line == src[k] => l.size += end - offset,
+				_ => lines.push(LineInfo { line: src[k], address: ip.wrapping_add(offset as u64), size: end - offset }),
+			}
 		}
+		Ok((r.code_buffer, lines))
 	}
 
 	// ---------------------------------------------------------------- Parser

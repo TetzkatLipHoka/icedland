@@ -9,13 +9,14 @@
 // TextAssembler (feature text_asm, crate iced-x86-textasm): assembles x86-64 text like keystone. It reads the syntax of
 // iced's Intel formatter and is tolerant of Capstone/MASM layout (spaces, optional ptr, 0x10/10h, movabs, st(0), ...).
 use core::ffi::c_char;
-use iced_x86_textasm::{AsmError, TextAssembler as Assembler};
+use iced_x86_textasm::{AsmError, LineInfo, TextAssembler as Assembler};
 use std::ptr::null_mut;
 
 /// Text assembler handle with the result of its last `TextAssembler_Assemble()`
 pub struct TextAssembler {
 	assembler: Assembler,
 	bytes: Vec<u8>,
+	lines: Vec<LineInfo>,
 	errors: Vec<AsmError>,
 }
 
@@ -23,7 +24,7 @@ pub struct TextAssembler {
 #[no_mangle]
 pub extern "C" fn TextAssembler_Create(Bitness: u32) -> *mut TextAssembler {
 	match Assembler::new(Bitness) {
-		Ok(assembler) => crate::Handles::new_handle(TextAssembler { assembler, bytes: Vec::new(), errors: Vec::new() }),
+		Ok(assembler) => crate::Handles::new_handle(TextAssembler { assembler, bytes: Vec::new(), lines: Vec::new(), errors: Vec::new() }),
 		Err(_e) => null_mut(),
 	}
 }
@@ -40,9 +41,10 @@ pub unsafe extern "C" fn TextAssembler_DefineSymbol(TextAssembler: *mut TextAsse
 	obj.assembler.define_symbol(&name, Value)
 }
 
-/// Assembles `Text` (UTF-8 or ANSI) at `RIP`: lines are separated by '\n' or ';', `//` starts a comment, `name:` defines
-/// a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`), 0 if it failed
-/// (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`) or if `Text` has no instructions.
+/// Assembles `Text` (UTF-8 or ANSI) at `RIP`: statements are separated by line breaks or ';', `//` starts a comment,
+/// `name:` defines a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`,
+/// per line `TextAssembler_GetLine()`), 0 if it failed (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`)
+/// or if `Text` has no instructions. Line numbers count line breaks, statements separated by ';' share their line.
 #[no_mangle]
 pub unsafe extern "C" fn TextAssembler_Assemble(TextAssembler: *mut TextAssembler, Text: *const c_char, RIP: u64) -> usize {
 	if TextAssembler.is_null() {
@@ -50,13 +52,17 @@ pub unsafe extern "C" fn TextAssembler_Assemble(TextAssembler: *mut TextAssemble
 	}
 	let obj = &mut *TextAssembler;
 	obj.bytes.clear();
+	obj.lines.clear();
 	obj.errors.clear();
 	let Some(text) = crate::CallerString::caller_string(Text) else {
 		obj.errors.push(AsmError { line: 0, message: "Text is NULL".into() });
 		return 0;
 	};
-	match obj.assembler.assemble(&text, RIP) {
-		Ok(bytes) => obj.bytes = bytes,
+	match obj.assembler.assemble_lines(&text, RIP) {
+		Ok((bytes, lines)) => {
+			obj.bytes = bytes;
+			obj.lines = lines;
+		}
 		Err(errors) => obj.errors = errors,
 	}
 	obj.bytes.len()
@@ -75,6 +81,40 @@ pub unsafe extern "C" fn TextAssembler_GetBuffer(TextAssembler: *mut TextAssembl
 	core::ptr::copy_nonoverlapping(bytes.as_ptr(), Buffer, n);
 	if n < Size {
 		*Buffer.add(n) = 0;
+	}
+	true
+}
+
+/// Number of lines with code of the last `TextAssembler_Assemble()` (lines without code, e.g. labels, are left out)
+#[no_mangle]
+pub unsafe extern "C" fn TextAssembler_GetLineCount(TextAssembler: *mut TextAssembler) -> usize {
+	if TextAssembler.is_null() {
+		return 0;
+	}
+	let obj = &*TextAssembler;
+	obj.lines.len()
+}
+
+/// Gets line `Index` (0-based, in line order) of the last `TextAssembler_Assemble()`: `Line` is the 1-based line number in
+/// `Text`, `Address` the address of its first byte, `Size` its number of bytes (each may be NULL). The bytes are at
+/// `Address - RIP` in the buffer of `TextAssembler_GetBuffer()`. Returns false if `Index` is out of range.
+#[no_mangle]
+pub unsafe extern "C" fn TextAssembler_GetLine(
+	TextAssembler: *mut TextAssembler, Index: usize, Line: *mut u32, Address: *mut u64, Size: *mut u32,
+) -> bool {
+	if TextAssembler.is_null() {
+		return false;
+	}
+	let obj = &*TextAssembler;
+	let Some(line) = obj.lines.get(Index) else { return false };
+	if !Line.is_null() {
+		*Line = line.line;
+	}
+	if !Address.is_null() {
+		*Address = line.address;
+	}
+	if !Size.is_null() {
+		*Size = line.size;
 	}
 	true
 }
@@ -132,8 +172,19 @@ mod tests {
 			assert!(TextAssembler_GetBuffer(a, buf.as_mut_ptr(), buf.len()));
 			assert_eq!(buf, [0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0xF6, 0x0F, 0x00, 0x00, 0x00, 0xCC]);
 			assert_eq!(TextAssembler_GetErrorCount(a), 0);
+			// both statements are on line 1
+			assert_eq!(TextAssembler_GetLineCount(a), 1);
+			let (mut line, mut address, mut size) = (0u32, 0u64, 0u32);
+			assert!(TextAssembler_GetLine(a, 0, &mut line, &mut address, &mut size));
+			assert_eq!((line, address, size), (1, 0x1000, 10));
+			assert!(!TextAssembler_GetLine(a, 1, &mut line, null_mut(), null_mut()));
+			assert_eq!(TextAssembler_Assemble(a, c"nop\n\nlbl:\nint3".as_ptr(), 0x1000), 2);
+			assert_eq!(TextAssembler_GetLineCount(a), 2);
+			assert!(TextAssembler_GetLine(a, 1, &mut line, &mut address, &mut size));
+			assert_eq!((line, address, size), (4, 0x1001, 1));
 
 			assert_eq!(TextAssembler_Assemble(a, c"nop\nblah eax".as_ptr(), 0x1000), 0);
+			assert_eq!(TextAssembler_GetLineCount(a), 0);
 			assert_eq!(TextAssembler_GetErrorCount(a), 1);
 			let mut line = 0u32;
 			let mut msg = [0xCCu8; 8];

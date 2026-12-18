@@ -92,6 +92,19 @@ fn block_with_symbols() {
 }
 
 #[test]
+fn lines_with_addresses() {
+	let a = asm();
+	// line 2 is only a label, line 3 has two statements, line 4 is empty
+	let (b, l) = a.assemble_lines("mov eax, 1\nskip:\njz skip; nop // c\n\ndb 1, 2", IP).unwrap();
+	assert_eq!(hex(&b), "B8 01 00 00 00 74 FE 90 01 02");
+	let got: Vec<(u32, u64, u32)> = l.iter().map(|l| (l.line, l.address, l.size)).collect();
+	assert_eq!(got, [(1, IP, 5), (3, IP + 5, 3), (5, IP + 8, 2)]);
+	// Errors count line breaks too, not ';'
+	let e = a.assemble_lines("nop; blah eax\nnop", IP).unwrap_err();
+	assert_eq!(e[0].line, 1);
+}
+
+#[test]
 fn errors_per_line() {
 	let a = asm();
 	let e = a.assemble("mov eax, foo\nblah eax\nmov eax, [rax+]\nnop", IP).unwrap_err();

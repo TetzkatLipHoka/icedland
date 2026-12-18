@@ -152,25 +152,54 @@ type
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   TIcedBytes = Array of Byte;
 
+  // A line of the last TIcedTextAssembler.Assemble that has code
+  TIcedTextAssemblerLine = record
+    Line    : Cardinal; // 1-based line number in the text (statements separated by ';' share their line)
+    Address : UInt64;   // address of the first byte
+    Size    : Cardinal; // number of bytes, at Address-RIP in Bytes
+  end;
+  TIcedTextAssemblerLines = Array of TIcedTextAssemblerLine;
+
   // Assembles x86-64 text like keystone: the syntax of the Intel formatter, Capstone/MASM layout works too.
-  // Needs a DLL built with feature text_asm (else Assemble fails with an error in Errors).
+  // Statements are separated by line breaks or ';', '//' starts a comment, 'name:' defines a label, 'db 1, 2, 0x90' emits bytes.
+  // Needs a DLL built with feature text_asm and Bitness bt64 (else Assemble fails with an error in Errors).
   TIcedTextAssembler = class
   private
-    fHandle : Pointer;
-    fErrors : TStringList;
+    fHandle  : Pointer;
+    fBitness : TIcedBitness;
+    fRIP     : UInt64;
+    fBytes   : TIcedBytes;
+    fLines   : TIcedTextAssemblerLines;
+    fErrors  : TStringList;
+    function    GetSize : NativeUInt;
+    function    GetLineCount : Integer;
+    function    GetLine( Index : Integer ) : TIcedTextAssemblerLine;
   public
-    constructor Create; reintroduce;
+    constructor Create( Bitness : TIcedBitness = bt64 ); reintroduce;
     destructor  Destroy; override;
 
     // Defines a symbol (an absolute address) that Assemble resolves like a label, e.g. the jump back into patched code.
-    // False if Name isn't an identifier or is a register name.
-    function    DefineSymbol( const Name : AnsiString; Value : UInt64 ) : Boolean;
-    // Assembles Text at RIP: lines are separated by line breaks or ';', '//' starts a comment, 'name:' defines a label,
-    // 'db 1, 2, 0x90' emits bytes. On False, Errors has one entry per error: 'line N: message'.
-    function    Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean;
+    // False if Name isn't an identifier or is a register name. A symbol stays defined for every following Assemble.
+    function    DefineSymbol( const Name : String; Value : UInt64 ) : Boolean;
 
-    property    Handle : Pointer     read fHandle;
-    property    Errors : TStringList read fErrors;
+    // Assembles Text at RIP. The result is in Bytes and Lines, on False Errors has one entry per error: 'line N: message'.
+    // True without bytes if Text has no instructions.
+    function    Assemble( const Text : String; RIP : UInt64 ) : Boolean; overload;
+    function    Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean; overload;
+    // Like TIced.Decode: StrL_Hex gets one line per line of Code, the bytes of that line as hex ('' if it has no code).
+    // If it failed: the error messages of the faulty lines instead.
+    function    Assemble( Code : TStrings; RIP : UInt64; StrL_Hex : TStrings ) : Boolean; overload;
+    // The bytes of line LineNo (1-based) of the last Assemble as hex, '' if the line has no code
+    function    LineHex( LineNo : Cardinal ) : String;
+
+    property    Handle    : Pointer      read fHandle;
+    property    Bitness   : TIcedBitness read fBitness;
+    property    RIP       : UInt64       read fRIP;
+    property    Bytes     : TIcedBytes   read fBytes;
+    property    Size      : NativeUInt   read GetSize;
+    property    LineCount : Integer      read GetLineCount;
+    property    Lines[ Index : Integer ] : TIcedTextAssemblerLine read GetLine;
+    property    Errors    : TStringList  read fErrors;
   end;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -591,6 +620,7 @@ type
     fBlockEncoder : TIcedBlockEncoder;
     fInfoFactory  : TInstructionInfoFactory;
     fFormatter    : TIcedFormatter;
+    fTextAssembler : TIcedTextAssembler;
   public
     constructor Create( Bitness : TIcedBitness = bt64 ); reintroduce;
     destructor  Destroy; override;
@@ -599,6 +629,12 @@ type
     property    BlockEncoder : TIcedBlockEncoder       read fBlockEncoder;
     property    InfoFactory  : TInstructionInfoFactory read fInfoFactory;
     property    Formatter    : TIcedFormatter          read fFormatter;
+    property    TextAssembler : TIcedTextAssembler     read fTextAssembler;
+
+    // Assembler (TextAssembler, x86-64 text): the counterpart of Decode. StrL_Hex gets the bytes per line of Code as hex,
+    // on False the error messages of the faulty lines (all errors: TextAssembler.Errors)
+    function    Assemble( const Code : String; var Bytes : TIcedBytes; CodeOffset : UInt64 = UInt64( 0 ) ) : Boolean; overload;
+    function    Assemble( Code : TStrings; StrL_Hex : TStrings; CodeOffset : UInt64 = UInt64( 0 ) ) : Boolean; overload;
 
     procedure   DecodeFormat( var Instruction: TInstruction; var AOutput: PAnsiChar; Size : PNativeUInt = nil ); overload; {$IF CompilerVersion >= 23}inline;{$IFEND}
     {$IFDEF AssemblyTools}
@@ -1562,13 +1598,14 @@ begin
 end;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-constructor TIcedTextAssembler.Create;
+constructor TIcedTextAssembler.Create( Bitness : TIcedBitness = bt64 );
 begin
   inherited Create;
-  fErrors := TStringList.Create;
-  fHandle := nil;
+  fErrors  := TStringList.Create;
+  fHandle  := nil;
+  fBitness := Bitness;
   if uIced.Imports.IsInitDLL AND Assigned( TextAssembler_Create ) then
-    fHandle := TextAssembler_Create( 64 );
+    fHandle := TextAssembler_Create( Cardinal( Bitness ) );
 end;
 
 destructor TIcedTextAssembler.Destroy;
@@ -1580,15 +1617,42 @@ begin
   inherited;
 end;
 
-function TIcedTextAssembler.DefineSymbol( const Name : AnsiString; Value : UInt64 ) : Boolean;
+function TIcedTextAssembler.GetSize : NativeUInt;
+begin
+  result := 0;
+  if ( self = nil ) then
+    Exit;
+  result := Length( fBytes );
+end;
+
+function TIcedTextAssembler.GetLineCount : Integer;
+begin
+  result := 0;
+  if ( self = nil ) then
+    Exit;
+  result := Length( fLines );
+end;
+
+function TIcedTextAssembler.GetLine( Index : Integer ) : TIcedTextAssemblerLine;
+begin
+  FillChar( result, SizeOf( result ), 0 );
+  if ( self = nil ) OR ( Index < 0 ) OR ( Index >= Length( fLines ) ) then
+    Exit;
+  result := fLines[ Index ];
+end;
+
+function TIcedTextAssembler.DefineSymbol( const Name : String; Value : UInt64 ) : Boolean;
+var
+  S : AnsiString;
 begin
   result := False;
   if ( self = nil ) OR ( fHandle = nil ) then
     Exit;
-  result := TextAssembler_DefineSymbol( fHandle, PAnsiChar( Name ), Value );
+  S := AnsiString( Name );
+  result := TextAssembler_DefineSymbol( fHandle, PAnsiChar( S ), Value );
 end;
 
-function TIcedTextAssembler.Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean;
+function TIcedTextAssembler.Assemble( const Text : String; RIP : UInt64 ) : Boolean;
 var
   S       : {$IFDEF UNICODE}UTF8String{$ELSE}AnsiString{$ENDIF};
   Size    : NativeUInt;
@@ -1598,13 +1662,27 @@ var
   Message : Array [ 0..255 ] of AnsiChar;
 begin
   result := False;
-  SetLength( Bytes, 0 );
   if ( self = nil ) then
     Exit;
+  SetLength( fBytes, 0 );
+  SetLength( fLines, 0 );
   fErrors.Clear;
+  {$IF CompilerVersion <= 20} // RangeCheck might cause Internal-Error C1118
+    {$IFOPT R+}
+      {$DEFINE RANGECHECK_REENABLE}
+      {$RANGECHECKS OFF} // {$R-}
+    {$ENDIF}
+  {$IFEND CompilerVersion <= 20}
+  fRIP := RIP;
+  {$IF CompilerVersion <= 20} // RangeCheck might cause Internal-Error C1118
+    {$IFDEF RANGECHECK_REENABLE}
+      {$RANGECHECKS ON} // {$R+}
+      {$UNDEF RANGECHECK_REENABLE}
+    {$ENDIF}
+  {$IFEND CompilerVersion <= 20}
   if ( fHandle = nil ) then
     begin
-    fErrors.Add( 'TextAssembler not available (DLL without feature text_asm)' );
+    fErrors.Add( 'TextAssembler not available (DLL without feature text_asm or Bitness isn''t bt64)' );
     Exit;
     end;
 
@@ -1616,8 +1694,18 @@ begin
   Size := TextAssembler_Assemble( fHandle, PAnsiChar( S ), RIP );
   if ( Size > 0 ) then
     begin
-    SetLength( Bytes, Size );
-    result := TextAssembler_GetBuffer( fHandle, @Bytes[ 0 ], Size );
+    SetLength( fBytes, Size );
+    if NOT TextAssembler_GetBuffer( fHandle, @fBytes[ 0 ], Size ) then
+      begin
+      SetLength( fBytes, 0 );
+      Exit;
+      end;
+    Count := Integer( TextAssembler_GetLineCount( fHandle ) );
+    SetLength( fLines, Count );
+    for i := 0 to Count-1 do
+      if NOT TextAssembler_GetLine( fHandle, NativeUInt( i ), fLines[ i ].Line, fLines[ i ].Address, fLines[ i ].Size ) then
+        FillChar( fLines[ i ], SizeOf( fLines[ i ] ), 0 );
+    result := True;
     Exit;
     end;
 
@@ -1627,7 +1715,85 @@ begin
     begin
     Line := 0;
     if TextAssembler_GetError( fHandle, NativeUInt( i ), Line, @Message[ 0 ], SizeOf( Message ) ) then
-      fErrors.Add( Format( 'line %d: %s', [ Line, String( PAnsiChar( @Message[ 0 ] ) ) ] ) );
+      fErrors.AddObject( Format( 'line %d: %s', [ Line, String( PAnsiChar( @Message[ 0 ] ) ) ] ), TObject( NativeUInt( Line ) ) );
+    end;
+end;
+
+function TIcedTextAssembler.Assemble( const Text : String; RIP : UInt64; out Bytes : TIcedBytes ) : Boolean;
+begin
+  result := Assemble( Text, RIP );
+  if ( self = nil ) then
+    SetLength( Bytes, 0 )
+  else
+    Bytes := Copy( fBytes, 0, Length( fBytes ) );
+end;
+
+function TIcedTextAssembler.Assemble( Code : TStrings; RIP : UInt64; StrL_Hex : TStrings ) : Boolean;
+var
+  i, j : Integer;
+  S    : String;
+begin
+  result := False;
+  if ( self = nil ) OR ( Code = nil ) then
+    Exit;
+  result := Assemble( Code.Text, RIP );
+  if ( StrL_Hex = nil ) then
+    Exit;
+
+  StrL_Hex.BeginUpdate;
+  try
+    StrL_Hex.Clear;
+    for i := 0 to Code.Count-1 do
+      begin
+      S := '';
+      if result then
+        S := LineHex( Cardinal( i+1 ) )
+      else
+        begin
+        for j := 0 to fErrors.Count-1 do
+          begin
+          if ( NativeUInt( fErrors.Objects[ j ] ) <> NativeUInt( i+1 ) ) then
+            Continue;
+          if ( S <> '' ) then
+            S := S + '; ';
+          S := S + Copy( fErrors[ j ], Pos( ': ', fErrors[ j ] )+2, MaxInt ); // without 'line N: '
+          end;
+        end;
+      StrL_Hex.Add( S );
+      end;
+  finally
+    StrL_Hex.EndUpdate;
+  end;
+end;
+
+function TIcedTextAssembler.LineHex( LineNo : Cardinal ) : String;
+var
+  i, j   : Integer;
+  Offset : Integer;
+begin
+  result := '';
+  if ( self = nil ) then
+    Exit;
+  for i := 0 to High( fLines ) do
+    begin
+    if ( fLines[ i ].Line <> LineNo ) then
+      Continue;
+    {$IF CompilerVersion <= 20} // RangeCheck might cause Internal-Error C1118
+      {$IFOPT R+}
+        {$DEFINE RANGECHECK_REENABLE}
+        {$RANGECHECKS OFF} // {$R-}
+      {$ENDIF}
+    {$IFEND CompilerVersion <= 20}
+    Offset := Integer( fLines[ i ].Address - fRIP );
+    {$IF CompilerVersion <= 20} // RangeCheck might cause Internal-Error C1118
+      {$IFDEF RANGECHECK_REENABLE}
+        {$RANGECHECKS ON} // {$R+}
+        {$UNDEF RANGECHECK_REENABLE}
+      {$ENDIF}
+    {$IFEND CompilerVersion <= 20}
+    for j := 0 to Integer( fLines[ i ].Size )-1 do
+      result := result + IntToHex( fBytes[ Offset+j ], 2 );
+    Break;
     end;
 end;
 
@@ -4058,6 +4224,7 @@ begin
   fBlockEncoder := TIcedBlockEncoder.Create( Bitness );
   fInfoFactory  := TInstructionInfoFactory.Create;
   fFormatter    := TIcedFormatter.Create;
+  fTextAssembler := TIcedTextAssembler.Create( Bitness );
 end;
 
 destructor TIced.Destroy;
@@ -4067,8 +4234,28 @@ begin
   fBlockEncoder.Free;
   fInfoFactory.Free;
   fFormatter.Free;
+  fTextAssembler.Free;
 
   inherited;
+end;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Assembler
+function TIced.Assemble( const Code : String; var Bytes : TIcedBytes; CodeOffset : UInt64 = UInt64( 0 ) ) : Boolean;
+begin
+  result := False;
+  SetLength( Bytes, 0 );
+  if ( self = nil ) then
+    Exit;
+  result := fTextAssembler.Assemble( Code, CodeOffset, Bytes );
+end;
+
+function TIced.Assemble( Code : TStrings; StrL_Hex : TStrings; CodeOffset : UInt64 = UInt64( 0 ) ) : Boolean;
+begin
+  result := False;
+  if ( self = nil ) then
+    Exit;
+  result := fTextAssembler.Assemble( Code, CodeOffset, StrL_Hex );
 end;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

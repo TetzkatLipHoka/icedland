@@ -517,4 +517,6 @@ EXPORTS
   TextAssembler_GetBuffer
   TextAssembler_GetError
   TextAssembler_GetErrorCount
+  TextAssembler_GetLine
+  TextAssembler_GetLineCount
   TupleType_AsString
