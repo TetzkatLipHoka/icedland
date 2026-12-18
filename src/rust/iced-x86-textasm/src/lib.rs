@@ -917,7 +917,12 @@ impl TextAssembler {
 				} else if m.base == Register::None && m.index == Register::None {
 					// Absolute address: within +-2GB of the IP rip-relative (that's how iced shows them), else [disp32]
 					let a = m.displ as i64 as i128 & u64::MAX as i128;
-					if !l.addr32 && (a - ip as i128).abs() < 0x7FFF_FF00 {
+					// The instruction length isn't known yet, d - length must fit in an i32. If [disp32] could take
+					// the address (a sign extended i32), keep a margin, else rip-relative up to the limit
+					let d = a - ip as i128;
+					let abs_ok = !(0x8000_0000..(1i128 << 64) - 0x8000_0000).contains(&a);
+					let rip_ok = if abs_ok { d.abs() < 0x7FFF_FF00 } else { (-0x7FFF_FFFF..=0x8000_0000).contains(&d) };
+					if !l.addr32 && rip_ok {
 						ins.set_memory_base(Register::RIP);
 						ins.set_memory_displ_size(8);
 						ins.set_memory_displacement64(a as u64);
@@ -968,6 +973,22 @@ fn variants(code: Code, pseudo: Option<u8>, l: &Line) -> Vec<Line> {
 			l.addr32 = r.is_gpr32();
 		}
 		l.ops.clear();
+	}
+	// Short forms: imul reg,imm = imul reg,reg,imm; fcomp = fcomp st,st(1); fdivrp = fdivrp st(1),st (st(i) is st(1))
+	if l.mnemonic == "imul" && kinds.len() == 3 && l.ops.len() == 2 && matches!((&l.ops[0], &l.ops[1]), (Op::Reg(_), Op::Imm(_))) {
+		l.ops.insert(1, l.ops[0].clone());
+	}
+	if l.ops.is_empty()
+		&& kinds.len() == 2
+		&& matches!(l.mnemonic.as_str(), "fcom" | "fcomp" | "fucom" | "fucomp" | "fxch" | "faddp" | "fmulp" | "fsubp" | "fsubrp" | "fdivp" | "fdivrp")
+	{
+		for k in &kinds {
+			l.ops.push(Op::Reg(match k {
+				K::st0 => Register::ST0,
+				K::sti_opcode => Register::ST1,
+				_ => break,
+			}));
+		}
 	}
 	// FPU memory forms show "st" as an extra operand (fadd st,dword ptr [rax])
 	if l.ops.len() == kinds.len() + 1 && !kinds.contains(&K::st0) {

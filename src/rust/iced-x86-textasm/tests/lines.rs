@@ -151,6 +151,17 @@ fn anonymous_labels() {
 }
 
 #[test]
+fn short_forms() {
+	let a = asm();
+	assert_eq!(hex(&a.assemble("imul rax, 0xC5; imul rcx, 0x2E", IP).unwrap()), "48 69 C0 C5 00 00 00 48 6B C9 2E");
+	assert_eq!(hex(&a.assemble("fcomp; fdivrp; fxch; faddp", IP).unwrap()), "D8 D9 DE F1 D9 C9 DE C1");
+	// rip-relative at the end of the i32 range: displacement -0x80000000
+	let ip = 0x7FF7_BBCB_0000u64;
+	let target = ip + 6 - 0x8000_0000;
+	assert_eq!(hex(&a.assemble(&format!("add [0x{target:X}], al"), ip).unwrap()), "00 05 00 00 00 80");
+}
+
+#[test]
 fn errors_per_line() {
 	let a = asm();
 	let e = a.assemble("mov eax, foo\nblah eax\nmov eax, [rax+]\nnop", IP).unwrap_err();
