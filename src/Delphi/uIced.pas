@@ -161,7 +161,9 @@ type
   TIcedTextAssemblerLines = Array of TIcedTextAssemblerLine;
 
   // Assembles x86-64 text like keystone: the syntax of the Intel formatter, Capstone/MASM layout works too.
-  // Statements are separated by line breaks or ';', '//' starts a comment, 'name:' defines a label, 'db 1, 2, 0x90' emits bytes.
+  // Statements are separated by line breaks or ';', '//' starts a comment, 'name:' defines a label ('@@:' an anonymous one,
+  // '@b'/'@f' the one before/after), 'db'/'dw'/'dd'/'dq' emit data (numbers, symbols, floats in dd/dq, strings: db the bytes,
+  // dw UTF-16), 'times 3 nop' (or 'nop:3') repeats a statement.
   // Needs a DLL built with feature text_asm and Bitness bt64 (else Assemble fails with an error in Errors).
   TIcedTextAssembler = class
   private

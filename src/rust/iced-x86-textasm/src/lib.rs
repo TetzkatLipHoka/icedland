@@ -77,6 +77,12 @@ struct Mem {
 	label: Option<String>,
 }
 
+// A statement: an instruction or the bytes of db/dw/dd/dq
+enum Stmt {
+	Code(Line),
+	Data(Vec<u8>),
+}
+
 #[derive(Debug, Clone, Default)]
 struct Line {
 	lock: bool,
@@ -206,8 +212,13 @@ impl TextAssembler {
 	}
 
 	/// Assembles a block at `ip`: statements are separated by line breaks or `;`, `//` starts a comment,
-	/// `name:` defines a label, `db 1, 2, 0x90` emits bytes. Branches and `[label]` may use labels and symbols,
-	/// the [`BlockEncoder`] picks the branch sizes. Returns all errors, one or more per line, sorted by line.
+	/// `name:` defines a label. Branches and `[label]` may use labels and symbols, the [`BlockEncoder`] picks
+	/// the branch sizes. Returns all errors, one or more per line, sorted by line.
+	///
+	/// - `db`/`dw`/`dd`/`dq` emit data: numbers, symbols, floats (`dd 1.5` single, `dq 1.5` double) and strings
+	///   (`db "text", 0` the bytes, `dw "text"` UTF-16)
+	/// - `@@:` is an anonymous label, `@b`/`@f` refer to the one before/after
+	/// - `times 3 nop` repeats a statement, `nop:3` is `times 3 nop`
 	pub fn assemble(&self, text: &str, ip: u64) -> Result<Vec<u8>, Vec<AsmError>> {
 		self.assemble_lines(text, ip).map(|(bytes, _)| bytes)
 	}
@@ -217,30 +228,28 @@ impl TextAssembler {
 	///
 	/// [`assemble()`]: TextAssembler::assemble
 	pub fn assemble_lines(&self, text: &str, ip: u64) -> Result<(Vec<u8>, Vec<LineInfo>), Vec<AsmError>> {
-		let mut errors: Vec<AsmError> = Vec::new();
-		let mut error = |line: usize, message: String| errors.push(AsmError { line: line as u32, message });
-
 		// Pass 1: parse, collect the labels. Line numbers count line breaks, `;` statements share their line
-		let mut items: Vec<(usize, Option<String>, Option<Line>)> = Vec::new(); // (line, label, instruction)
-		for (no, phys) in text.split('\n').enumerate() {
-			for raw in phys.split("//").next().unwrap_or("").split(';') {
-				let mut s = raw.trim();
-				let mut label = None;
-				if let Some(p) = s.find(':') {
-					let name = s[..p].trim().to_ascii_lowercase();
-					if is_ident(&name) && !self.regs.contains_key(&name) {
-						label = Some(name);
-						s = s[p + 1..].trim();
-					}
+		let (stmts, mut errors) = statements(text);
+		let mut error = |line: usize, message: String| errors.push(AsmError { line: line as u32, message });
+		let mut items: Vec<(usize, Option<String>, Option<Stmt>)> = Vec::new(); // (line, label, statement)
+		for (no, stmt) in &stmts {
+			let no = *no;
+			let mut s = stmt.trim();
+			let mut label = None;
+			if let Some(p) = s.find(':') {
+				let name = s[..p].trim().to_ascii_lowercase();
+				if is_ident(&name) && !self.regs.contains_key(&name) {
+					label = Some(name);
+					s = s[p + 1..].trim();
 				}
-				if s.is_empty() {
-					items.push((no + 1, label, None));
-					continue;
-				}
-				match self.parse(s) {
-					Ok(l) => items.push((no + 1, label, Some(l))),
-					Err(f) => error(no + 1, f.msg),
-				}
+			}
+			if s.is_empty() {
+				items.push((no, label, None));
+				continue;
+			}
+			match self.parse_stmt(s) {
+				Ok(st) => items.push((no, label, Some(st))),
+				Err(f) => error(no, f.msg),
 			}
 		}
 		// A label is the virtual IP of the next instruction, the BlockEncoder relocates it
@@ -255,17 +264,34 @@ impl TextAssembler {
 					error(*no, format!("label '{n}' is defined twice"));
 				}
 			}
-			if l.is_some() {
-				count += 1;
-			}
+			count += match l {
+				Some(Stmt::Code(_)) => 1,
+				Some(Stmt::Data(d)) => d.chunks(16).count() as u64,
+				None => 0,
+			};
 		}
 		// Pass 2: pick the codes. `est` is the estimated real address (for the range heuristics)
 		let mut instrs = Vec::new();
 		let mut src = Vec::new(); // line of each instruction
 		let mut i = 0u64;
 		let mut est = ip;
-		for (no, _, l) in items {
-			let Some(mut l) = l else { continue };
+		for (no, _, st) in items {
+			let mut l = match st {
+				None => continue,
+				Some(Stmt::Data(d)) => {
+					for c in d.chunks(16) {
+						if let Ok(mut ins) = Instruction::with_declare_byte(c) {
+							ins.set_ip(VBASE + i);
+							i += 1;
+							est += c.len() as u64;
+							instrs.push(ins);
+							src.push(no as u32);
+						}
+					}
+					continue;
+				}
+				Some(Stmt::Code(l)) => l,
+			};
 			let vip = VBASE + i;
 			i += 1;
 			let mut uses_label = false;
@@ -297,24 +323,6 @@ impl TextAssembler {
 			}
 			if let Some(n) = unknown {
 				error(no, format!("unknown identifier '{n}'"));
-				continue;
-			}
-			if l.mnemonic == "db" {
-				let mut bytes = Vec::new();
-				for op in &l.ops {
-					match op {
-						Op::Imm(v) if (-128..=255).contains(v) => bytes.push(*v as u8),
-						_ => error(no, "db expects byte values".to_string()),
-					}
-				}
-				for c in bytes.chunks(16) {
-					if let Ok(mut ins) = Instruction::with_declare_byte(c) {
-						ins.set_ip(vip);
-						est += c.len() as u64;
-						instrs.push(ins);
-						src.push(no as u32);
-					}
-				}
 				continue;
 			}
 			// Label references: matched at the virtual IP (in range), the BlockEncoder relocates them
@@ -353,6 +361,67 @@ impl TextAssembler {
 	}
 
 	// ---------------------------------------------------------------- Parser
+
+	fn parse_stmt(&self, s: &str) -> Result<Stmt, Fail> {
+		let (word, args) = match s.find(char::is_whitespace) {
+			Some(p) => (&s[..p], &s[p..]),
+			None => (s, ""),
+		};
+		let size = match word.to_ascii_lowercase().as_str() {
+			"db" => 1,
+			"dw" => 2,
+			"dd" => 4,
+			"dq" => 8,
+			_ => return self.parse(s).map(Stmt::Code),
+		};
+		self.parse_data(size, args).map(Stmt::Data)
+	}
+
+	// db/dw/dd/dq: numbers, symbols, floats (dd, dq), strings (db: the bytes, dw: UTF-16)
+	fn parse_data(&self, size: usize, args: &str) -> Result<Vec<u8>, Fail> {
+		if args.trim().is_empty() {
+			return fail("no values");
+		}
+		let mut out = Vec::new();
+		for v in split_data(args) {
+			let v = v.trim();
+			let lower = v.to_ascii_lowercase();
+			let b = v.as_bytes();
+			if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] {
+				let text = &v[1..v.len() - 1];
+				match size {
+					1 => out.extend_from_slice(text.as_bytes()),
+					2 => text.encode_utf16().for_each(|u| out.extend_from_slice(&u.to_le_bytes())),
+					_ => return fail(format!("strings only in db and dw: {v}")),
+				}
+				continue;
+			}
+			let n = match (parse_num(&lower), self.symbols.get(&lower)) {
+				(Some(n), _) => n,
+				(None, Some(&s)) => s as i128,
+				(None, None) => {
+					if let Ok(f) = v.parse::<f64>() {
+						match size {
+							4 => out.extend_from_slice(&(f as f32).to_bits().to_le_bytes()),
+							8 => out.extend_from_slice(&f.to_bits().to_le_bytes()),
+							_ => return fail(format!("floats only in dd and dq: {v}")),
+						}
+						continue;
+					}
+					if is_ident(&lower) {
+						return fail(format!("unknown symbol '{v}' (data can't use labels)"));
+					}
+					return fail(format!("invalid value '{v}'"));
+				}
+			};
+			let bits = size as u32 * 8;
+			if !(-(1i128 << (bits - 1))..=(1i128 << bits) - 1).contains(&n) {
+				return fail(format!("{v} doesn't fit in {size} byte(s)"));
+			}
+			out.extend_from_slice(&(n as u64).to_le_bytes()[..size]);
+		}
+		Ok(out)
+	}
 
 	fn parse(&self, text: &str) -> Result<Line, Fail> {
 		let text = text.trim().to_ascii_lowercase();
@@ -1110,6 +1179,144 @@ fn encode(ins: &Instruction, rip_rel: Option<i128>, ip: u64) -> Result<Vec<u8>, 
 	}
 	enc.encode(&ins, ip).map_err(|e| e.to_string())?;
 	Ok(enc.take_buffer())
+}
+
+// The statements of `text` with their 1-based line: `//` comments removed and split at `;` (both outside quotes),
+// `times N x`/`nop:N` repeated, anonymous labels `@@:` named `@@1`, `@@2`, ... and `@b`/`@f` replaced by them
+fn statements(text: &str) -> (Vec<(usize, String)>, Vec<AsmError>) {
+	let mut out: Vec<(usize, String)> = Vec::new();
+	let mut errors = Vec::new();
+	for (no, phys) in text.split('\n').enumerate() {
+		let b = phys.as_bytes();
+		let (mut quote, mut start, mut end, mut k) = (None, 0, b.len(), 0);
+		let mut parts = Vec::new();
+		while k < b.len() {
+			match (quote, b[k]) {
+				(Some(q), c) if c == q => quote = None,
+				(Some(_), _) => {}
+				(None, c @ (b'"' | b'\'')) => quote = Some(c),
+				(None, b';') => {
+					parts.push(&phys[start..k]);
+					start = k + 1;
+				}
+				(None, b'/') if b.get(k + 1) == Some(&b'/') => {
+					end = k;
+					break;
+				}
+				_ => {}
+			}
+			k += 1;
+		}
+		parts.push(&phys[start..end]);
+		for part in parts {
+			// A label before `times`/`nop:N` belongs to the first repetition (`nop:2` itself isn't a label)
+			let s = part.trim();
+			let (label, body) = match s.find(':') {
+				Some(p) if is_ident(s[..p].trim()) && !s.get(..4).is_some_and(|x| x.eq_ignore_ascii_case("nop:")) => (&s[..=p], s[p + 1..].trim()),
+				_ => ("", s),
+			};
+			match repeat(body) {
+				Ok((n, x)) if !label.is_empty() => {
+					out.push((no + 1, if n == 0 { label.to_string() } else { format!("{label} {x}") }));
+					out.extend((1..n).map(|_| (no + 1, x.to_string())));
+				}
+				Ok((n, x)) => out.extend((0..n).map(|_| (no + 1, x.to_string()))),
+				Err(message) => errors.push(AsmError { line: no as u32 + 1, message }),
+			}
+		}
+	}
+	let anon = |s: &str| s.strip_prefix("@@").is_some_and(|r| r.trim_start().starts_with(':'));
+	let defs: Vec<usize> = (0..out.len()).filter(|&i| anon(&out[i].1)).collect();
+	for (i, (no, s)) in out.iter_mut().enumerate() {
+		if anon(s) {
+			let k = defs.iter().position(|&d| d == i).map_or(0, |p| p + 1);
+			*s = format!("@@{k}{}", &s[2..]);
+		}
+		if is_data(s) {
+			continue; // data can't use labels, and a string may contain "@b"
+		}
+		for (w, before) in [("@b", true), ("@f", false)] {
+			let target = if before { defs.iter().rposition(|&d| d <= i) } else { defs.iter().position(|&d| d > i) };
+			match (replace_word(s, w, &format!("@@{}", target.map_or(0, |t| t + 1))), target) {
+				(None, _) => {}
+				(Some(r), Some(_)) => *s = r,
+				(Some(_), None) => errors.push(AsmError {
+					line: *no as u32,
+					message: format!("'{w}' without an anonymous label '@@:' {}", if before { "before it" } else { "after it" }),
+				}),
+			}
+		}
+	}
+	(out, errors)
+}
+
+// `times N x` and `nop:N`: (N, x), else (1, s)
+fn repeat(s: &str) -> Result<(u64, &str), String> {
+	let (count, stmt) = if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("nop:")) {
+		(&s[4..], "nop")
+	} else if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("times")) && s.as_bytes().get(5).is_some_and(|c| c.is_ascii_whitespace()) {
+		let rest = s[6..].trim_start();
+		match rest.find(char::is_whitespace) {
+			Some(p) => (&rest[..p], rest[p..].trim()),
+			None => return Err("times without a statement".into()),
+		}
+	} else {
+		return Ok((1, s));
+	};
+	match parse_num(&count.to_ascii_lowercase()) {
+		Some(n @ 0..=4096) => Ok((n as u64, stmt)),
+		_ => Err(format!("invalid count '{}' (0 to 4096)", count.trim())),
+	}
+}
+
+// db/dw/dd/dq, also after a label
+fn is_data(s: &str) -> bool {
+	let s = match s.find(':') {
+		Some(p) if is_ident(s[..p].trim()) => &s[p + 1..],
+		_ => s,
+	};
+	let word = s.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+	matches!(word.as_str(), "db" | "dw" | "dd" | "dq")
+}
+
+// `s` with the word `w` (any case, not part of a longer identifier) replaced by `by`, None if it has no `w`
+fn replace_word(s: &str, w: &str, by: &str) -> Option<String> {
+	let lower = s.to_ascii_lowercase();
+	let b = lower.as_bytes();
+	let ident = |c: u8| c.is_ascii_alphanumeric() || b"_.@$".contains(&c);
+	let (mut out, mut last, mut from, mut found) = (String::new(), 0, 0, false);
+	while let Some(p) = lower[from..].find(w) {
+		let (p, e) = (from + p, from + p + w.len());
+		if (p == 0 || !ident(b[p - 1])) && (e == b.len() || !ident(b[e])) {
+			out.push_str(&s[last..p]);
+			out.push_str(by);
+			last = e;
+			found = true;
+		}
+		from = e;
+	}
+	out.push_str(&s[last..]);
+	found.then_some(out)
+}
+
+// Values of a data directive: split at ',' outside quotes
+fn split_data(s: &str) -> Vec<&str> {
+	let mut v = Vec::new();
+	let (mut quote, mut start) = (None, 0);
+	for (i, c) in s.char_indices() {
+		match (quote, c) {
+			(Some(q), c) if c == q => quote = None,
+			(Some(_), _) => {}
+			(None, '"' | '\'') => quote = Some(c),
+			(None, ',') => {
+				v.push(&s[start..i]);
+				start = i + 1;
+			}
+			_ => {}
+		}
+	}
+	v.push(&s[start..]);
+	v
 }
 
 fn split_operands(s: &str) -> Vec<&str> {

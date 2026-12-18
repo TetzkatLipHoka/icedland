@@ -42,7 +42,9 @@ pub unsafe extern "C" fn TextAssembler_DefineSymbol(TextAssembler: *mut TextAsse
 }
 
 /// Assembles `Text` (UTF-8 or ANSI) at `RIP`: statements are separated by line breaks or ';', `//` starts a comment,
-/// `name:` defines a label, `db 1, 2, 0x90` emits bytes. Returns the number of bytes (see `TextAssembler_GetBuffer()`,
+/// `name:` defines a label, `@@:` an anonymous one (`@b`/`@f`: the one before/after), `db`/`dw`/`dd`/`dq` emit data
+/// (numbers, symbols, floats in dd/dq, strings: db the bytes, dw UTF-16), `times 3 nop` (or `nop:3`) repeats a statement.
+/// Returns the number of bytes (see `TextAssembler_GetBuffer()`,
 /// per line `TextAssembler_GetLine()`), 0 if it failed (see `TextAssembler_GetErrorCount()`/`TextAssembler_GetError()`)
 /// or if `Text` has no instructions. Line numbers count line breaks, statements separated by ';' share their line.
 #[no_mangle]

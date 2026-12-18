@@ -1454,7 +1454,8 @@ var
   // into patched code. Returns false if `Name` isn't an identifier or is a register name.
   TextAssembler_DefineSymbol : function( TextAssembler : Pointer; Name : PAnsiChar; Value : UInt64 ) : Boolean; cdecl = nil;
   // Assembles `Text` (UTF-8 or ANSI) at `RIP`: statements are separated by line breaks or ';', '//' starts a comment,
-  // 'name:' defines a label, 'db 1, 2, 0x90' emits bytes. Returns the number of bytes (see TextAssembler_GetBuffer, per line
+  // 'name:' defines a label ('@@:' anonymous, '@b'/'@f'), 'db'/'dw'/'dd'/'dq' emit data (numbers, symbols, floats in dd/dq,
+  // strings: db the bytes, dw UTF-16), 'times 3 nop' (or 'nop:3') repeats. Returns the number of bytes (see TextAssembler_GetBuffer, per line
   // TextAssembler_GetLine), 0 if it failed (see TextAssembler_GetErrorCount/TextAssembler_GetError) or if `Text` has no
   // instructions. Line numbers count line breaks, statements separated by ';' share their line.
   TextAssembler_Assemble : function( TextAssembler : Pointer; Text : PAnsiChar; RIP : UInt64 ) : NativeUInt; cdecl = nil;

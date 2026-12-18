@@ -86,7 +86,9 @@ IcedFreeMemory((uint8_t *)decoder);
 
 The DLL assembles x86-64 text, like keystone. It reads the syntax of iced's Intel formatter and is tolerant of the usual
 layout differences (Capstone/MASM: spaces, optional `ptr`, `0x10` or `10h`, `movabs`, `st(0)`, `{rn-sae}` as an operand, ...).
-A block can have several statements (line breaks or `;`), `//` comments, labels (`name:`) and `db`. Line numbers count line
+A block can have several statements (line breaks or `;`), `//` comments, labels (`name:`, anonymous `@@:` with `@b`/`@f`),
+data (`db`/`dw`/`dd`/`dq`: numbers, symbols, floats in `dd`/`dq`, strings: `db "text", 0` the bytes, `dw "text"` UTF-16) and
+repeats (`times 3 nop`, `nop:3`). Line numbers count line
 breaks, statements separated by `;` share their line. Branches and `[label]` may use labels
 and symbols that the host defines, eg. the address to jump back to. Errors come per line. Only 64-bit code is supported.
 The feature is on by default, the code is in the crate `src/rust/iced-x86-textasm`.

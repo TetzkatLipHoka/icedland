@@ -105,6 +105,52 @@ fn lines_with_addresses() {
 }
 
 #[test]
+fn data() {
+	let mut a = asm();
+	let b = a.assemble("db 'AB', 0; dw \"\u{e9}\", -1; dd 1.5, 0x12345678; dq -2, 1.0", IP).unwrap();
+	assert_eq!(hex(&b), "41 42 00 E9 00 FF FF 00 00 C0 3F 78 56 34 12 FE FF FF FF FF FF FF FF 00 00 00 00 00 00 F0 3F");
+	// ';' and '//' inside a string, a comment after it
+	assert_eq!(hex(&a.assemble("db \"a;b//c\", 'x' // comment", IP).unwrap()), "61 3B 62 2F 2F 63 78");
+	assert!(a.define_symbol("tbl", 0x1122));
+	assert_eq!(hex(&a.assemble("dw tbl; DD 0FFh", IP).unwrap()), "22 11 FF 00 00 00");
+	let msg = |s: &str| a.assemble(s, IP).unwrap_err()[0].message.clone();
+	assert_eq!(msg("db 256"), "256 doesn't fit in 1 byte(s)");
+	assert_eq!(msg("dw 1.5"), "floats only in dd and dq: 1.5");
+	assert_eq!(msg("dd 'x'"), "strings only in db and dw: 'x'");
+	assert_eq!(msg("dq foo"), "unknown symbol 'foo' (data can't use labels)");
+	assert_eq!(msg("db"), "no values");
+	// 20 bytes are two db instructions: a label after them and the line size still fit
+	let (b, l) = a.assemble_lines("db 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20\nnext: jmp next", IP).unwrap();
+	assert_eq!(b.len(), 22);
+	assert_eq!(hex(&b[20..]), "EB FE");
+	assert_eq!((l[0].line, l[0].size, l[1].address), (1, 20, IP + 20));
+}
+
+#[test]
+fn repeat() {
+	let a = asm();
+	assert_eq!(hex(&a.assemble("nop:3; times 2 int3", IP).unwrap()), "90 90 90 CC CC");
+	assert_eq!(hex(&a.assemble("TIMES 2 db 1, 2\nnop:0", IP).unwrap()), "01 02 01 02");
+	assert_eq!(a.assemble("times 5000 nop", IP).unwrap_err()[0].message, "invalid count '5000' (0 to 4096)");
+	// a label before it belongs to the first repetition, also with a count of 0
+	assert_eq!(hex(&a.assemble("@@: nop:2\nl: times 2 int3\njmp @b\nz: times 0 nop\njmp z", IP).unwrap()), "90 90 CC CC EB FA EB FE");
+	assert_eq!(a.assemble("nop\ntimes 2", IP).unwrap_err()[0].line, 2);
+}
+
+#[test]
+fn anonymous_labels() {
+	let a = asm();
+	// @f of line 2 is the @@ of line 3, @b of line 4 too (the latest one before it)
+	let b = a.assemble("@@: nop\njmp @f\n@@:\njmp @b\njmp short @B", IP).unwrap();
+	assert_eq!(hex(&b), "90 EB 00 EB FE EB FC");
+	let e = a.assemble("nop\njmp @b", IP).unwrap_err();
+	assert_eq!((e[0].line, e[0].message.as_str()), (2, "'@b' without an anonymous label '@@:' before it"));
+	assert!(a.assemble("@@: jmp @f", IP).is_err());
+	// "@b" in a string stays text
+	assert_eq!(hex(&a.assemble("db \"@b\"", IP).unwrap()), "40 62");
+}
+
+#[test]
 fn errors_per_line() {
 	let a = asm();
 	let e = a.assemble("mov eax, foo\nblah eax\nmov eax, [rax+]\nnop", IP).unwrap_err();
