@@ -38,6 +38,7 @@ Add this to your Project:
 - [Disassemble old/deprecated CPU instructions](#disassemble-olddeprecated-cpu-instructions)
 - [Disassemble as fast as possible](#disassemble-as-fast-as-possible)
 - [Create and encode instructions](#create-and-encode-instructions)
+- [Assemble text (x86-64)](#assemble-text-x86-64)
 
 
 ## Disassemble (decode and format instructions)
@@ -1395,3 +1396,38 @@ begin
   WriteLn( 'Press enter to exit.' );
   ReadLn;
 ```
+
+## Assemble text (x86-64)
+
+`TIcedTextAssembler` assembles x86-64 text, like keystone. It reads the syntax of iced's Intel formatter and is tolerant of the
+usual layout differences (Capstone/MASM: spaces, optional `ptr`, `0x10` or `10h`, `movabs`, `st(0)`, `{rn-sae}` as an operand, ...).
+A block can have several lines (line breaks or `;`), `//` comments, labels (`name:`) and `db`. Branches and `[label]` may use
+labels and symbols defined with `DefineSymbol`, eg. the address to jump back to. Errors come per line. Only 64-bit code is supported.
+It needs a DLL built with feature `text_asm` (on by default), else `Assemble` returns `False` with a note in `Errors`.
+
+- `DefineSymbol( Name, Value )`: defines a symbol (an absolute address) that `Assemble` resolves like a label
+- `Assemble( Text, RIP, Bytes )`: assembles `Text` at `RIP` into `Bytes` (`TIcedBytes`). On `False`, `Errors` (`TStringList`) has one entry per error: `line N: message`
+
+The DLL functions behind it (`uIced.Imports`): `TextAssembler_Create`, `TextAssembler_DefineSymbol`, `TextAssembler_Assemble`,
+`TextAssembler_GetBuffer`, `TextAssembler_GetErrorCount`, `TextAssembler_GetError`.
+
+Delphi 7 and 2009 may stop with the internal error C1118 on UInt64 arguments under `{$RANGECHECKS ON}`, the sample shows the guard.
+
+```pascal
+var
+  Assembler : TIcedTextAssembler;
+  Bytes     : TIcedBytes;
+  i         : Integer;
+begin
+  Assembler := TIcedTextAssembler.Create;
+  Assembler.DefineSymbol( 'back', $00001248FC840100 );
+  if Assembler.Assemble( 'mov dword ptr [rax + 0x24], 999; jmp back', $00001248FC840000, Bytes ) then
+    WriteLn( Length( Bytes ), ' bytes' ) // C7 40 24 E7 03 00 00 E9 F4 00 00 00
+  else
+    for i := 0 to Assembler.Errors.Count-1 do
+      WriteLn( Assembler.Errors[ i ] );
+  Assembler.Free;
+end;
+```
+
+See the sample [TextAssemble](Samples/TextAssemble/TextAssemble.dpr).

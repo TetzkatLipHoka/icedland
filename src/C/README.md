@@ -82,6 +82,42 @@ IcedFreeMemory((uint8_t *)formatter);
 IcedFreeMemory((uint8_t *)decoder);
 ```
 
+### Assemble text (feature `text_asm`)
+
+The DLL assembles x86-64 text, like keystone. It reads the syntax of iced's Intel formatter and is tolerant of the usual
+layout differences (Capstone/MASM: spaces, optional `ptr`, `0x10` or `10h`, `movabs`, `st(0)`, `{rn-sae}` as an operand, ...).
+A block can have several lines (`\n` or `;`), `//` comments, labels (`name:`) and `db`. Branches and `[label]` may use labels
+and symbols that the host defines, eg. the address to jump back to. Errors come per line. Only 64-bit code is supported.
+The feature is on by default, the code is in the crate `src/rust/iced-x86-textasm`.
+
+| Function | What |
+|---|---|
+| `TextAssembler_Create(Bitness)` | creates the assembler (NULL unless `Bitness` is 64), free it with `IcedFreeMemory()` |
+| `TextAssembler_DefineSymbol(Asm, Name, Value)` | defines a symbol (an absolute address) that `TextAssembler_Assemble()` resolves like a label |
+| `TextAssembler_Assemble(Asm, Text, RIP)` | assembles `Text` at `RIP`, returns the number of bytes, 0 if it failed |
+| `TextAssembler_GetBuffer(Asm, Buffer, Size)` | copies the bytes of the last `TextAssembler_Assemble()`, at most `Size` |
+| `TextAssembler_GetErrorCount(Asm)` | number of errors of the last `TextAssembler_Assemble()` |
+| `TextAssembler_GetError(Asm, Index, &Line, Message, Size)` | error `Index` (sorted by line): its 1-based line and the message (zero terminated, truncated) |
+
+```c
+struct TextAssembler *assembler = TextAssembler_Create(64);
+uint8_t bytes[64], message[128];
+uint32_t line;
+size_t i, size;
+
+TextAssembler_DefineSymbol(assembler, "back", 0x00001248FC840100ULL);
+size = TextAssembler_Assemble(assembler, "mov dword ptr [rax + 0x24], 999; jmp back", 0x00001248FC840000ULL);
+if (size != 0 && size <= sizeof(bytes))
+  TextAssembler_GetBuffer(assembler, bytes, sizeof(bytes)); /* C7 40 24 E7 03 00 00 E9 F4 00 00 00 */
+else
+  for (i = 0; i < TextAssembler_GetErrorCount(assembler); i++)
+    if (TextAssembler_GetError(assembler, i, &line, message, sizeof(message)))
+      printf("line %u: %s\n", line, (const char *)message);
+IcedFreeMemory((uint8_t *)assembler);
+```
+
+See the sample [TextAssemble](Samples/TextAssemble/TextAssemble.c).
+
 ## Samples
 
 C versions of the Delphi samples. Each one shows the output it produces in a comment at the top.
@@ -97,6 +133,7 @@ C versions of the Delphi samples. Each one shows the output it produces in a com
 | [VirtualAddress](Samples/VirtualAddress/VirtualAddress.c) | get the virtual address of a memory operand |
 | [HookCode](Samples/HookCode/HookCode.c) | move code in memory, eg. to hook a function |
 | [CreateAndEncode](Samples/CreateAndEncode/CreateAndEncode.c) | create instructions, encode them with the `BlockEncoder` and disassemble the result |
+| [TextAssemble](Samples/TextAssemble/TextAssemble.c) | assemble x86-64 text with labels, a symbol and `db` (feature `text_asm`) and get the errors per line |
 
 `_Build.bat` builds them with MSVC (Visual Studio is found with `vswhere`) for x86 and x64 into `Samples\Bin`, using the DLLs from `src\rust\iced-x86-c\target`.
 CI (`build/build-c`) runs them and compares their output with the comment.
